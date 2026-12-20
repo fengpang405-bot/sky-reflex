@@ -1,6 +1,6 @@
 "use strict";
 /*
- * Sky Reflex — 60-second reaction mini-game (v2).
+ * Sky Reflex — 60-second reaction mini-game (v3).
  * Cloud9 x JetBrains Hackathon, Category 3 (Event Mini-Game).
  * Zero dependencies: DOM targets + canvas particles + WebAudio synth.
  */
@@ -10,7 +10,8 @@ const els = {
   time: $("time"), score: $("score"), combo: $("combo"), best: $("best"),
   timebar: $("timebar-fill"), flame: $("flame-fill"), hudTime: $("hud-time"), hudCombo: $("hud-combo"),
   overlay: $("overlay"), countdown: $("countdown"), flash: $("flash"),
-  startBtn: $("start-btn"), soundBtn: $("sound-btn"), pauseBtn: $("pause-btn"), restartBtn: $("restart-btn"),
+  startBtn: $("start-btn"), soundBtn: $("sound-btn"), soundBtn2: $("sound-btn-2"),
+  pauseBtn: $("pause-btn"), restartBtn: $("restart-btn"), modeDesc: $("mode-desc"), dailyBtn: $("daily-btn"),
   status: $("status"), phaseBanner: $("phase-banner"), feverBanner: $("fever-banner"), toasts: $("toasts"),
   leaderboard: $("leaderboard"), lbEmpty: $("leaderboard-empty"), clearScores: $("clear-scores"),
   achievements: $("achievements"),
@@ -51,14 +52,42 @@ const RANKS = [
   [450, "🥈", "QUICK DRAW"], [220, "🥉", "WARMING UP"], [0, "🐣", "ROOKIE PILOT"],
 ];
 
+const DIFFS = {
+  chill:   { label: "Chill",   spawn: 1.3,  life: 1.35, size: 1.12, score: 1,   desc: "Chill pace — bigger, slower targets. Great first flight." },
+  classic: { label: "Classic", spawn: 1,    life: 1,    size: 1,    score: 1,   desc: "Classic pace — the booth standard." },
+  turbo:   { label: "Turbo",   spawn: .72,  life: .78,  size: .9,   score: 1.5, desc: "Turbo pace — faster, smaller targets, 1.5× points." },
+};
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const demoMode = new URLSearchParams(location.search).has("demo");
+function safeParse(key, fallback) {
+  try { const v = JSON.parse(localStorage.getItem(key)); return v ?? fallback; }
+  catch { return fallback; }
+}
+function mulberry32(seed) {
+  return function () {
+    seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
 /* ---------------- state ---------------- */
 let state = "idle"; // idle | countdown | playing | paused | over
 let score, timeLeft, chain, multiplier, phaseIdx, feverUntil, slowUntil;
 let stats, targets, spawnTimer, rafId, lastTick, soundOn = true;
-let particles = [], rings = [], floaters = [];
-const unlocked = new Set(JSON.parse(localStorage.getItem("skyreflex-ach") || "[]"));
-let best = +(localStorage.getItem("skyreflex-best") || 0);
+let particles = [], rings = [];
+let difficulty = DIFFS[localStorage.getItem("skyreflex-diff")] ? localStorage.getItem("skyreflex-diff") : "classic";
+let dailyMode = false, gameRand = Math.random;
+let countdownGen = 0, scoreSaved = false, lastHudTenth = -1;
+const unlocked = new Set(safeParse("skyreflex-ach", []));
+const bestKey = () => "skyreflex-best-" + difficulty + (dailyMode ? "-daily" : "");
+let best = +(localStorage.getItem(bestKey()) || localStorage.getItem("skyreflex-best") || 0);
 els.best.textContent = best;
+function refreshBest() {
+  best = +(localStorage.getItem(bestKey()) || 0);
+  els.best.textContent = best;
+}
 
 /* ---------------- stars backdrop ---------------- */
 (() => {
@@ -75,15 +104,20 @@ els.best.textContent = best;
 let AC = null, master = null;
 function audio() {
   if (!AC) {
-    AC = new (window.AudioContext || window.webkitAudioContext)();
-    master = AC.createGain(); master.gain.value = .5; master.connect(AC.destination);
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return null;
+    try {
+      AC = new Ctor();
+      master = AC.createGain(); master.gain.value = .5; master.connect(AC.destination);
+    } catch { return null; }
   }
   if (AC.state === "suspended") AC.resume();
   return AC;
 }
 function tone(freq, dur = .14, type = "sine", vol = .5, slideTo = null, delay = 0) {
   if (!soundOn) return;
-  const ac = audio(), t = ac.currentTime + delay;
+  const ac = audio(); if (!ac) return;
+  const t = ac.currentTime + delay;
   const o = ac.createOscillator(), g = ac.createGain();
   o.type = type; o.frequency.setValueAtTime(freq, t);
   if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
@@ -93,7 +127,8 @@ function tone(freq, dur = .14, type = "sine", vol = .5, slideTo = null, delay = 
 }
 function noise(dur = .35, vol = .6, freq = 400) {
   if (!soundOn) return;
-  const ac = audio(), t = ac.currentTime;
+  const ac = audio(); if (!ac) return;
+  const t = ac.currentTime;
   const buf = ac.createBuffer(1, ac.sampleRate * dur, ac.sampleRate);
   const d = buf.getChannelData(0);
   for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
@@ -126,13 +161,16 @@ const sfx = {
 };
 
 /* ---------------- canvas FX ---------------- */
+let arenaW = 0, arenaH = 0;
 function sizeFx() {
   const r = arena.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 2);
+  arenaW = r.width; arenaH = r.height;
   fx.width = r.width * dpr; fx.height = r.height * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 addEventListener("resize", sizeFx);
 function burst(x, y, color, n = 26, power = 1) {
+  if (reducedMotion) n = Math.ceil(n / 3);
   for (let i = 0; i < n; i++) {
     const a = Math.random() * Math.PI * 2, v = (60 + Math.random() * 260) * power;
     particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 70,
@@ -142,7 +180,8 @@ function burst(x, y, color, n = 26, power = 1) {
   rings.push({ x, y, r: 8, max: 64 * power, age: 0, life: .42, color });
 }
 function confetti() {
-  const r = arena.getBoundingClientRect();
+  if (reducedMotion) return;
+  const r = { width: arenaW };
   const colors = ["#38bdf8", "#fbbf24", "#e879f9", "#34d399", "#fb7185", "#fff"];
   for (let i = 0; i < 160; i++)
     particles.push({ x: Math.random() * r.width, y: -12 - Math.random() * 90,
@@ -153,8 +192,8 @@ function confetti() {
 let lastFx = performance.now();
 function fxLoop(now) {
   const dt = Math.min((now - lastFx) / 1000, .05); lastFx = now;
-  const r = arena.getBoundingClientRect();
-  ctx.clearRect(0, 0, r.width, r.height);
+  if (!particles.length && !rings.length) { requestAnimationFrame(fxLoop); return; }
+  ctx.clearRect(0, 0, arenaW, arenaH);
   particles = particles.filter(p => (p.age += dt) < p.life);
   for (const p of particles) {
     p.vy += p.grav * dt; p.x += p.vx * dt; p.y += p.vy * dt;
@@ -174,7 +213,7 @@ function fxLoop(now) {
 sizeFx(); requestAnimationFrame(fxLoop);
 
 /* ---------------- helpers ---------------- */
-const rand = (a, b) => a + Math.random() * (b - a);
+const rand = (a, b) => a + gameRand() * (b - a);
 function popEl(el) { el.classList.remove("pop"); void el.offsetWidth; el.classList.add("pop"); }
 function floatScore(x, y, text, color, big) {
   const el = document.createElement("div");
@@ -215,13 +254,14 @@ function renderAchievements() {
 renderAchievements();
 
 /* ---------------- leaderboard ---------------- */
-const loadScores = () => JSON.parse(localStorage.getItem("skyreflex-scores") || "[]");
+const loadScores = () => safeParse("skyreflex-scores", []);
+const esc = (t) => String(t).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 function renderLeaderboard() {
   const list = loadScores();
   els.lbEmpty.style.display = list.length ? "none" : "";
   const medals = ["🥇", "🥈", "🥉"];
   els.leaderboard.innerHTML = list.map((s, i) =>
-    `<li><span class="name">${medals[i] || ""} ${s.name.replace(/[<>&"]/g, "")}</span><span class="pts">${s.score}</span></li>`).join("");
+    `<li><span class="name">${medals[i] || ""} ${esc(s.name)}${s.tag ? ` <small class="tag">${esc(s.tag)}</small>` : ""}</span><span class="pts">${s.score}</span></li>`).join("");
 }
 renderLeaderboard();
 els.clearScores.onclick = () => { localStorage.removeItem("skyreflex-scores"); renderLeaderboard(); sfx.ui(); };
@@ -230,25 +270,58 @@ els.clearScores.onclick = () => { localStorage.removeItem("skyreflex-scores"); r
 function reset() {
   score = 0; timeLeft = ROUND; chain = 0; multiplier = 1; phaseIdx = 0;
   feverUntil = 0; slowUntil = 0; targets = [];
-  stats = { hits: 0, misses: 0, gold: 0, rainbow: 0, bombs: 0, bullseyes: 0,
+  stats = { hits: 0, misses: 0, empty: 0, gold: 0, rainbow: 0, bombs: 0, bullseyes: 0,
             bestChain: 0, fevers: 0, clocks: 0, ices: 0, spawned: 0 };
+  scoreSaved = false; lastHudTenth = -1;
+  if (dailyMode) {
+    const d = new Date();
+    gameRand = mulberry32(d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate());
+  } else gameRand = Math.random;
   arena.querySelectorAll(".target,.float-score").forEach(e => e.remove());
   arena.className = "arena phase-0";
   els.feverBanner.hidden = true;
   updateHud(true);
 }
 function updateHud(resetBar) {
-  els.time.textContent = Math.max(0, timeLeft).toFixed(1);
+  const tenth = Math.round(Math.max(0, timeLeft) * 10);
+  if (tenth !== lastHudTenth || resetBar) {
+    lastHudTenth = tenth;
+    els.time.textContent = (tenth / 10).toFixed(1);
+    els.timebar.style.transform = `scaleX(${Math.min(1, Math.max(0, timeLeft / ROUND))})`;
+  }
   els.score.textContent = score;
   els.combo.textContent = "×" + multiplier + (chain > 1 ? ` · ${chain}` : "");
-  els.timebar.style.transform = `scaleX(${Math.max(0, timeLeft / ROUND)})`;
   els.flame.style.transform = `scaleX(${multiplier >= 5 ? 1 : (chain % 5) / 5})`;
   els.hudTime.classList.toggle("danger", state === "playing" && timeLeft <= 10);
   els.hudCombo.classList.toggle("hot", multiplier >= 3);
   if (resetBar) els.flame.style.transform = "scaleX(0)";
 }
 function startCountdown() {
+  const gen = ++countdownGen;
   reset();
+refreshBest();
+if (demoMode) {
+  // Attract / screenshot mode (?demo=1): jump straight into a lively mid-game scene.
+  els.overlay.style.display = "none";
+  beginPlay();
+  score = 640; chain = 17; multiplier = 4; timeLeft = 38.4;
+  stats.hits = 31; stats.bestChain = 17;
+  const demoTargets = [["gold", .22, .3], ["normal", .45, .52], ["rainbow", .68, .28],
+                       ["normal", .82, .55], ["bomb", .58, .74], ["clock", .3, .72], ["normal", .88, .24]];
+  for (const [type, fxr, fyr] of demoTargets) {
+    const cfg = TYPES[type], size = 70 * cfg.scale;
+    const el = document.createElement("button");
+    el.type = "button"; el.tabIndex = -1;
+    el.className = "target " + type;
+    el.style.cssText = `left:${arenaW * fxr}px;top:${arenaH * fyr}px;width:${size}px;height:${size}px;--size:${size}px`;
+    el.innerHTML = `<span class="ring"></span><span class="body">${cfg.icon}</span>`;
+    arena.appendChild(el);
+    targets.push({ el, type, x: arenaW * fxr, y: arenaH * fyr, size, born: performance.now(), life: 60000 });
+  }
+  burst(arenaW * .45, arenaH * .52, "#38bdf8", 30, 1.2);
+  floatScore(arenaW * .45, arenaH * .44, "+40", "#38bdf8", true);
+  updateHud(true);
+}
   state = "countdown";
   els.overlay.style.display = "none";
   els.modal.hidden = true;
@@ -257,21 +330,23 @@ function startCountdown() {
   audio();
   let n = 3;
   const step = () => {
-    if (state !== "countdown") return;
+    if (state !== "countdown" || gen !== countdownGen) return;
     els.countdown.hidden = false;
     els.countdown.textContent = n > 0 ? n : "GO!";
     els.countdown.classList.remove("tick"); void els.countdown.offsetWidth;
     els.countdown.classList.add("tick");
     sfx.count(n === 0);
     if (n-- > 0) setTimeout(step, 780);
-    else setTimeout(() => { els.countdown.hidden = true; beginPlay(); }, 620);
+    else setTimeout(() => { if (gen !== countdownGen) return; els.countdown.hidden = true; beginPlay(); }, 620);
   };
   step();
 }
 function beginPlay() {
   state = "playing";
   els.pauseBtn.disabled = false;
-  els.status.textContent = "Tap the orbs — chain your combo!";
+  els.status.textContent = localStorage.getItem("skyreflex-played")
+    ? "Tap the orbs — chain your combo!"
+    : "👆 Tap blue orbs · ⭐ stars = big points · 💣 avoid bombs!";
   showPhase(0);
   lastTick = performance.now();
   cancelAnimationFrame(rafId); rafId = requestAnimationFrame(tick);
@@ -302,12 +377,12 @@ function tick(now) {
   rafId = requestAnimationFrame(tick);
 }
 function pickType() {
-  const r = Math.random(), late = phaseIdx >= 2;
+  const r = gameRand(), late = phaseIdx >= 2;
   if (r < .012) return "rainbow";
   if (r < .055) return "gold";
   if (r < .095) return "clock";
   if (r < .13) return "ice";
-  if (r < (late ? .30 : .24)) return "bomb";
+  if (r < (late ? .27 : .22)) return "bomb";
   return "normal";
 }
 function scheduleSpawn(delay) {
@@ -319,23 +394,26 @@ function spawn() {
   const phase = PHASES[phaseIdx];
   const slow = performance.now() < slowUntil;
   if (targets.length < 7) {
-    const type = pickType(), cfg = TYPES[type];
-    const size = phase.size * cfg.scale * rand(.92, 1.1);
-    const r = arena.getBoundingClientRect();
+    const type = pickType(), cfg = TYPES[type], diff = DIFFS[difficulty];
+    const size = phase.size * cfg.scale * diff.size * rand(.92, 1.1);
     const margin = size / 2 + 14;
     let x, y, tries = 0;
     do {
-      x = rand(margin, r.width - margin);
-      y = rand(margin + 26, r.height - margin - 58);
+      x = rand(margin, arenaW - margin);
+      y = rand(margin + 64, arenaH - margin - 58);
     } while (++tries < 12 && targets.some(t => Math.hypot(t.x - x, t.y - y) < size * 1.25));
     const el = document.createElement("button");
+    el.type = "button"; el.tabIndex = -1;
     el.className = "target " + type;
     el.style.cssText = `left:${x}px;top:${y}px;width:${size}px;height:${size}px;--size:${size}px`;
     el.innerHTML = `<span class="ring"></span><span class="body">${cfg.icon}</span>`;
     el.setAttribute("aria-label", type + " target");
     const t = { el, type, x, y, size, born: performance.now(),
-                life: phase.life * (type === "gold" || type === "rainbow" ? .68 : 1) * (slow ? 1.7 : 1) };
-    el.addEventListener("pointerdown", (e) => { e.preventDefault(); hitTarget(t, e); });
+                life: phase.life * diff.life * (type === "gold" || type === "rainbow" ? .72 : 1) * (slow ? 1.7 : 1) };
+    el.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      e.preventDefault(); hitTarget(t, e);
+    });
     arena.appendChild(el);
     targets.push(t);
     stats.spawned++;
@@ -343,7 +421,7 @@ function spawn() {
     t.warnTimer = setTimeout(() => el.classList.add("expiring"), Math.max(0, t.life - 320));
   }
   const feverBoost = performance.now() < feverUntil ? .72 : 1;
-  scheduleSpawn(phase.spawn * feverBoost * rand(.72, 1.28) * (slow ? 1.5 : 1));
+  scheduleSpawn(phase.spawn * DIFFS[difficulty].spawn * feverBoost * rand(.72, 1.28) * (slow ? 1.5 : 1));
 }
 function removeTarget(t) {
   clearTimeout(t.expireTimer); clearTimeout(t.warnTimer);
@@ -365,6 +443,12 @@ function expireTarget(t) {
     updateHud();
   }
 }
+function triggerFever() {
+  feverUntil = performance.now() + 5000;
+  stats.fevers++;
+  els.status.textContent = "⚡ FEVER! Double points for 5 seconds!";
+  sfx.fever(); flash("good"); confetti(); navigator.vibrate?.(40);
+}
 function hitTarget(t, e) {
   if (state !== "playing" || !targets.includes(t)) return;
   const cfg = TYPES[t.type];
@@ -379,7 +463,7 @@ function hitTarget(t, e) {
     breakCombo("💣 Boom! −30 and combo reset.");
     floatScore(t.x, t.y, "−30", "#fb7185", true);
     arena.classList.remove("shake"); void arena.offsetWidth; arena.classList.add("shake");
-    flash(); sfx.bomb(); updateHud(); return;
+    flash(); sfx.bomb(); navigator.vibrate?.(90); updateHud(); return;
   }
 
   chain++; stats.hits++;
@@ -388,18 +472,14 @@ function hitTarget(t, e) {
   if (newMult > multiplier) {
     multiplier = newMult;
     toast(`🔥 Combo ×${multiplier}!`);
-    if (multiplier === 5) {
-      feverUntil = performance.now() + 5000;
-      stats.fevers++;
-      els.status.textContent = "⚡ FEVER! Double points for 5 seconds!";
-      sfx.fever(); flash("good"); confetti();
-    }
+    if (multiplier === 5) triggerFever();
   }
+  if (chain > 25 && chain % 15 === 10 && performance.now() >= feverUntil) triggerFever();
   const dist = Math.hypot(px - t.x, py - t.y);
   const bullseye = dist < t.size * .17;
   if (bullseye) stats.bullseyes++;
   const fever = performance.now() < feverUntil;
-  let pts = cfg.pts * multiplier * (fever ? 2 : 1);
+  let pts = Math.round(cfg.pts * multiplier * (fever ? 2 : 1) * DIFFS[difficulty].score);
   if (bullseye) pts += 5 * multiplier;
   score += pts;
 
@@ -416,21 +496,33 @@ function hitTarget(t, e) {
 }
 arena.addEventListener("pointerdown", (e) => {
   if (state !== "playing" || e.target.closest(".target,.overlay")) return;
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  stats.empty++;
   const rect = arena.getBoundingClientRect();
   burst(e.clientX - rect.left, e.clientY - rect.top, "#94a3ff", 7, .45);
 });
+arena.addEventListener("contextmenu", e => e.preventDefault());
+let feverLeft = 0, slowLeft = 0;
 function pauseGame() {
   if (state === "playing") {
     state = "paused";
     clearTimeout(spawnTimer); cancelAnimationFrame(rafId);
+    const now = performance.now();
+    feverLeft = Math.max(0, feverUntil - now);
+    slowLeft = Math.max(0, slowUntil - now);
     targets.forEach(t => { clearTimeout(t.expireTimer); clearTimeout(t.warnTimer);
-      t.remaining = t.life - (performance.now() - t.born); });
+      t.remaining = t.life - (now - t.born); });
     els.pauseBtn.textContent = "▶ Resume";
     els.status.textContent = "Paused. Take a breath.";
   } else if (state === "paused") {
     state = "playing";
-    targets.forEach(t => { t.born = performance.now() - (t.life - Math.max(300, t.remaining));
-      t.expireTimer = setTimeout(() => expireTarget(t), Math.max(300, t.remaining)); });
+    const now = performance.now();
+    if (feverLeft) feverUntil = now + feverLeft;
+    if (slowLeft) slowUntil = now + slowLeft;
+    targets.forEach(t => { const left = Math.max(300, t.remaining);
+      t.born = now - (t.life - left);
+      t.expireTimer = setTimeout(() => expireTarget(t), left);
+      t.warnTimer = setTimeout(() => t.el.classList.add("expiring"), Math.max(0, left - 320)); });
     els.pauseBtn.textContent = "⏸ Pause";
     els.status.textContent = "Go go go!";
     lastTick = performance.now();
@@ -446,12 +538,14 @@ function endGame() {
   els.pauseBtn.disabled = true;
   sfx.end(); confetti();
   const fresh = checkAchievements();
-  if (score > best) { best = score; localStorage.setItem("skyreflex-best", best); els.best.textContent = best; }
+  localStorage.setItem("skyreflex-played", "1");
+  if (score > best) { best = score; localStorage.setItem(bestKey(), best); els.best.textContent = best; }
   const [ , emoji, rank] = RANKS.find(([min]) => score >= min);
   els.resultEmoji.textContent = emoji;
   els.resultRank.textContent = rank;
   els.resultTitle.textContent = score >= 750 ? "Incredible flying!" : "Time's up!";
-  const acc = stats.hits + stats.misses ? Math.round(stats.hits / (stats.hits + stats.misses) * 100) : 0;
+  const shots = stats.hits + stats.misses + stats.empty;
+  const acc = shots ? Math.round(stats.hits / shots * 100) : 0;
   els.statGrid.innerHTML = [
     [stats.hits, "Hits"], [acc + "%", "Accuracy"], [stats.bestChain, "Best chain"],
     [stats.gold + stats.rainbow, "Stars"], [stats.bullseyes, "Bullseyes"], [stats.fevers, "Fevers"],
@@ -470,9 +564,12 @@ function endGame() {
   els.status.textContent = "Round over — save your score or fly again!";
 }
 function saveScore() {
+  if (scoreSaved) return;
+  scoreSaved = true;
   const name = els.playerName.value.trim() || "Anonymous";
   const list = loadScores();
-  list.push({ name, score, date: Date.now() });
+  list.push({ name, score, date: Date.now(),
+              tag: DIFFS[difficulty].label + (dailyMode ? " · Daily" : "") });
   list.sort((a, b) => b.score - a.score);
   localStorage.setItem("skyreflex-scores", JSON.stringify(list.slice(0, 10)));
   renderLeaderboard();
@@ -488,14 +585,51 @@ els.playAgain.onclick = () => { els.saveScore.disabled = false; els.saveScore.te
 els.pauseBtn.onclick = pauseGame;
 els.saveScore.onclick = saveScore;
 els.playerName.addEventListener("keydown", e => { if (e.key === "Enter") saveScore(); });
-els.soundBtn.onclick = () => {
-  soundOn = !soundOn;
-  els.soundBtn.textContent = soundOn ? "🔊 Sound on" : "🔇 Sound off";
-  els.soundBtn.setAttribute("aria-pressed", soundOn);
-  if (soundOn) sfx.ui();
+function setSound(on) {
+  soundOn = on;
+  els.soundBtn.textContent = on ? "🔊 Sound on" : "🔇 Sound off";
+  els.soundBtn2.textContent = on ? "🔊 Sound" : "🔇 Muted";
+  els.soundBtn.setAttribute("aria-pressed", on);
+  els.soundBtn2.setAttribute("aria-pressed", on);
+}
+els.soundBtn.onclick = () => { setSound(!soundOn); if (soundOn) sfx.ui(); };
+els.soundBtn2.onclick = () => { setSound(!soundOn); if (soundOn) sfx.ui(); };
+document.querySelectorAll(".mode-btn[data-diff]").forEach(btn => {
+  const sync = () => {
+    const active = btn.dataset.diff === difficulty;
+    btn.classList.toggle("selected", active);
+    btn.setAttribute("aria-pressed", active);
+  };
+  sync();
+  btn.onclick = () => {
+    difficulty = btn.dataset.diff;
+    localStorage.setItem("skyreflex-diff", difficulty);
+    document.querySelectorAll(".mode-btn[data-diff]").forEach(b => {
+      const a = b.dataset.diff === difficulty;
+      b.classList.toggle("selected", a); b.setAttribute("aria-pressed", a);
+    });
+    els.modeDesc.textContent = DIFFS[difficulty].desc;
+    refreshBest(); sfx.ui();
+  };
+});
+els.modeDesc.textContent = DIFFS[difficulty].desc;
+els.dailyBtn.onclick = () => {
+  dailyMode = !dailyMode;
+  els.dailyBtn.classList.toggle("selected", dailyMode);
+  els.dailyBtn.setAttribute("aria-pressed", dailyMode);
+  els.modeDesc.textContent = dailyMode
+    ? "📅 Daily Challenge — same target sequence for everyone today. Compare scores fairly!"
+    : DIFFS[difficulty].desc;
+  refreshBest(); sfx.ui();
 };
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && state === "playing") {
+    pauseGame();
+    els.status.textContent = "⏸ Auto-paused — press Resume when you're back.";
+  }
+});
 addEventListener("keydown", (e) => {
-  if (e.code !== "Space" || e.target.tagName === "INPUT") return;
+  if (e.code !== "Space" || e.target.tagName === "INPUT" || e.target.tagName === "BUTTON") return;
   e.preventDefault();
   if (state === "idle" || state === "over") els.restartBtn.onclick();
   else if (state === "playing" || state === "paused") pauseGame();

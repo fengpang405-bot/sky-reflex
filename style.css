@@ -216,3 +216,29 @@ kbd{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.3);borde
 .footer{max-width:1180px;margin:8px auto 0;padding:10px 20px 30px;color:var(--muted);font-size:13px;text-align:center}
 @media(max-width:560px){h1{font-size:27px}.hud-item{min-width:74px}.hud-value{font-size:21px}
   .arena{min-height:400px;height:62vh}.countdown{font-size:104px}.overlay-card{padding:24px 18px}}
+/* ---------- v3 polish: modes, touch, accessibility ---------- */
+.arena{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.target::before{content:"";position:absolute;inset:-12px;border-radius:50%}
+.mode-row{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-bottom:8px}
+.mode-btn{appearance:none;border:1px solid var(--panel-border);background:rgba(255,255,255,.06);
+  color:var(--muted);padding:9px 16px;border-radius:999px;font-size:14px;font-weight:700;cursor:pointer;transition:.18s}
+.mode-btn:hover{transform:translateY(-1px);color:var(--text)}
+.mode-btn.selected{background:linear-gradient(90deg,#0ea5e9,#6366f1);color:#fff;border-color:transparent;
+  box-shadow:0 8px 22px rgba(99,102,241,.5)}
+.mode-desc{color:var(--muted);font-size:13px;margin:0 0 18px;min-height:18px}
+.leaderboard .tag{color:var(--muted);font-size:11px;font-weight:600}
+.btn:focus-visible,.mode-btn:focus-visible,#player-name:focus-visible{
+  outline:3px solid var(--accent);outline-offset:2px}
+.overlay{overflow-y:auto}
+@supports(height:100dvh){.arena{height:min(66dvh,620px)}}
+@media(max-width:560px){
+  .arena{height:min(58dvh,520px);min-height:380px}
+  .topbar{padding:14px 14px 2px}.layout{padding:0 14px;gap:14px}
+  .mode-btn{padding:8px 12px;font-size:13px}
+  .controls .btn{padding:10px 16px}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;
+    transition-duration:.01ms!important}
+  .cloud,.aurora,.stars i{display:none}
+}
