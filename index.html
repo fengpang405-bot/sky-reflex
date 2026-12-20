@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sky Reflex — 60-Second Reaction Game</title>
+<meta name="description" content="Sky Reflex: a 60-second reaction mini-game built for event booths and queues. Click targets, build combos, dodge bombs, top the leaderboard.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">☁</span>
+    <div>
+      <h1>Sky Reflex</h1>
+      <p class="tagline">60 seconds. How fast are you?</p>
+    </div>
+  </div>
+  <div class="hud" role="status" aria-live="polite">
+    <div class="hud-item"><span class="hud-label">Time</span><span id="time" class="hud-value">60.0</span></div>
+    <div class="hud-item"><span class="hud-label">Score</span><span id="score" class="hud-value">0</span></div>
+    <div class="hud-item"><span class="hud-label">Combo</span><span id="combo" class="hud-value">×1</span></div>
+    <div class="hud-item"><span class="hud-label">Best</span><span id="best" class="hud-value">0</span></div>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="arena-wrap">
+    <div id="arena" class="arena" aria-label="Game arena">
+      <div id="overlay" class="overlay">
+        <h2 id="overlay-title">Ready?</h2>
+        <p id="overlay-text">
+          Targets pop up in the sky. Click or tap them before they fade.<br>
+          <span class="legend"><i class="dot dot-normal"></i> Normal = 10 pts</span>
+          <span class="legend"><i class="dot dot-gold"></i> Golden = 50 pts (rare, fast)</span>
+          <span class="legend"><i class="dot dot-bomb"></i> Bomb = −30 pts, combo reset</span><br>
+          Chain hits to raise your combo multiplier up to ×5. Missing a target breaks the combo.
+        </p>
+        <div class="overlay-actions">
+          <button id="start-btn" class="btn btn-primary">Start game</button>
+          <button id="sound-btn" class="btn" aria-pressed="true">Sound: on</button>
+        </div>
+        <p class="hint">Keyboard: <kbd>Space</kbd> start / pause · Works with mouse &amp; touch · One round = 60 seconds</p>
+      </div>
+      <div id="countdown" class="countdown" hidden>3</div>
+      <div id="flash" class="flash" hidden></div>
+    </div>
+    <div class="controls">
+      <button id="pause-btn" class="btn" disabled>Pause</button>
+      <button id="restart-btn" class="btn" disabled>Restart</button>
+      <span id="status" class="status">Press Start when ready.</span>
+    </div>
+  </section>
+
+  <aside class="side">
+    <section class="panel">
+      <h2>Leaderboard</h2>
+      <ol id="leaderboard" class="leaderboard"></ol>
+      <p id="leaderboard-empty" class="muted">No scores yet — be the first on the board.</p>
+      <button id="clear-scores" class="btn btn-small">Clear scores</button>
+    </section>
+    <section class="panel">
+      <h2>How it works</h2>
+      <ul class="howto">
+        <li><strong>60-second rounds</strong> — perfect for a booth queue: one player, one minute, next!</li>
+        <li><strong>Combo multiplier</strong> — every 5 chained hits raises the multiplier (max ×5).</li>
+        <li><strong>Escalating pace</strong> — targets spawn faster and live shorter as time runs down.</li>
+        <li><strong>Golden targets</strong> — rare, small, worth 50 points before multiplier.</li>
+        <li><strong>Bombs</strong> — clicking one costs 30 points and resets your combo.</li>
+      </ul>
+    </section>
+  </aside>
+</main>
+
+<div id="result-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="result-title">
+  <div class="modal-card">
+    <h2 id="result-title">Time's up!</h2>
+    <p class="result-score"><span id="final-score">0</span> pts</p>
+    <p id="result-stats" class="muted"></p>
+    <label class="name-label" for="player-name">Your name for the leaderboard</label>
+    <input id="player-name" type="text" maxlength="16" placeholder="e.g. Alex" autocomplete="off">
+    <div class="overlay-actions">
+      <button id="save-score" class="btn btn-primary">Save score</button>
+      <button id="play-again" class="btn">Play again</button>
+    </div>
+  </div>
+</div>
+
+<footer class="footer">
+  <p>Sky Reflex — built for the Cloud9 × JetBrains Hackathon (Category 3: Event Mini-Game). Original artwork, no third-party game assets.</p>
+</footer>
+
+<script src="game.js"></script>
+</body>
+</html>
